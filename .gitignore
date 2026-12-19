@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+
+# Build & packaging outputs
+dist/
+release/
+*.tsbuildinfo
+
+# Logs & OS junk
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Editor
+.vscode/
+.idea/
+*.swp
+*.swo

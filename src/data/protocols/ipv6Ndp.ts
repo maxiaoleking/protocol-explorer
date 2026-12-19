@@ -1,0 +1,147 @@
+import type { ProtocolSpec } from '../../types/protocol';
+
+export const ipv6NdpProtocol: ProtocolSpec = {
+  id: 'ipv6-ndp',
+  name: 'IPv6 & NDP 邻居发现协议',
+  shortName: 'IPv6/NDP',
+  layerGroup: 'L3 网络层',
+  osi: ['L2', 'L3'],
+  accent: '#0ea5e9',
+  rfcs: [
+    { no: '8200', title: 'Internet Protocol, Version 6 (IPv6)' },
+    { no: '4861', title: 'Neighbor Discovery for IP version 6 (NDP)' },
+  ],
+  summary:
+    'IPv6 取消了 ARP 广播，改由基于 ICMPv6 的邻居发现协议 (NDP) 完成地址解析 (NS/NA)、路由器发现 (RS/RA)、SLAAC 无状态自动配置与重复地址检测 (DAD)。',
+  keyConcepts: ['NS (Type 135) / NA (Type 136)', 'Solicited-Node 组播', 'DAD 重复地址检测', 'ICMPv6 不可随意禁 ping'],
+  curated: true,
+  nodes: [
+    { id: 'h1', label: 'IPv6 Host A', sub: 'fe80::10', kind: 'pc', x: 140, y: 185, ip: 'fe80::10', mac: 'AA:BB:CC:06:00:0A' },
+    { id: 'sw', label: 'SW-L2', sub: 'MLD Snooping', kind: 'switch', x: 450, y: 185 },
+    { id: 'h2', label: 'IPv6 Host B', sub: 'fe80::20', kind: 'server', x: 760, y: 185, ip: 'fe80::20', mac: 'AA:BB:CC:06:00:0B' },
+  ],
+  links: [
+    { id: 'h1-sw', a: 'h1', b: 'sw', label: 'IPv6 Link', status: 'up', bandwidth: '1G' },
+    { id: 'sw-h2', a: 'sw', b: 'h2', label: 'IPv6 Link', status: 'up', bandwidth: '1G' },
+  ],
+  flows: [
+    {
+      id: 'ndp-normal',
+      title: '正常流程：NS 组播解析 → NA 单播应答',
+      kind: 'normal',
+      badge: 'RFC 4861',
+      description: 'Host A 发送 ICMPv6 Type 135 (Neighbor Solicitation) 到请求节点组播地址 ff02::1:ff00:20，Host B 单播返回 Type 136 (Neighbor Advertisement) 告知 MAC。',
+      steps: [
+        {
+          id: 'ndp-ns',
+          label: 'NS (Type=135, Target fe80::20)',
+          kind: 'control',
+          from: 'h1',
+          to: 'h2',
+          path: ['h1', 'sw', 'h2'],
+          timeLabel: '0.000 ms',
+          summary: 'Host A 向 Solicited-Node 组播地址 ff02::1:ff00:20 发送 NS 请求 fe80::20 的 MAC。',
+          why: 'IPv6 使用请求节点组播替代全网广播，大幅降低无关主机的中断开销。',
+          rfc: 'RFC 4861 §4.3',
+          stateChanges: { h1: 'NDP 状态: INCOMPLETE' },
+          layers: [
+            {
+              id: 'icmpv6',
+              osi: 'L3',
+              name: 'ICMPv6 Neighbor Solicitation',
+              color: '#0ea5e9',
+              headerBits: 64,
+              fields: [
+                { id: 'type', name: 'Type', bitOffset: 0, bitLength: 8, value: '135', displayValue: '135 (NS)', description: '邻居请求报文。', critical: true },
+                { id: 'code', name: 'Code', bitOffset: 8, bitLength: 8, value: '0', displayValue: '0', description: '固定为 0。' },
+                { id: 'csum', name: 'Checksum', bitOffset: 16, bitLength: 16, value: '0x6A12', displayValue: '0x6A12', description: '覆盖 IPv6 伪首部的校验和。' },
+                { id: 'rsvd', name: 'Reserved', bitOffset: 32, bitLength: 32, value: '0', displayValue: '0', description: '保留字段。' },
+              ],
+            },
+          ],
+        },
+        {
+          id: 'ndp-na',
+          label: 'NA (Type=136, S=1, O=1)',
+          kind: 'ack',
+          from: 'h2',
+          to: 'h1',
+          path: ['h2', 'sw', 'h1'],
+          timeLabel: '0.380 ms',
+          summary: 'Host B 单播回应 NA (Target Link-Layer Address = AA:BB:CC:06:00:0B)。',
+          why: '通知 Host A 更新邻居缓存表并进入 REACHABLE 状态。',
+          rfc: 'RFC 4861 §4.4',
+          stateChanges: { h1: 'NDP 状态: REACHABLE' },
+          layers: [
+            {
+              id: 'icmpv6',
+              osi: 'L3',
+              name: 'ICMPv6 Neighbor Advertisement',
+              color: '#22c55e',
+              headerBits: 64,
+              fields: [
+                { id: 'type', name: 'Type', bitOffset: 0, bitLength: 8, value: '136', displayValue: '136 (NA)', description: '邻居通告报文。', critical: true },
+                { id: 'code', name: 'Code', bitOffset: 8, bitLength: 8, value: '0', displayValue: '0', description: '固定为 0。' },
+                { id: 'flags', name: 'R/S/O Flags', bitOffset: 32, bitLength: 3, value: '3', displayValue: 'R=0, S=1, O=1', description: 'S=响应请求，O=覆盖旧缓存。', critical: true },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      id: 'ndp-icmp-blocked',
+      title: '故障分支：防火墙误禁 ICMPv6 导致 IPv6 全断',
+      kind: 'fault',
+      severity: 'critical',
+      badge: 'IPv6 黑洞',
+      description: '运维沿用 IPv4 习惯在防火墙一键禁用了所有 ICMPv6，结果连 NS/NA/RS/RA 全部被丢弃，导致 IPv6 地址解析彻底失败。',
+      troubleshooting: {
+        symptom: 'IPv4 通信正常，但 IPv6 无法获取到地址或连直连网关都 Ping6 不通。',
+        captureClues: ['不断发送 ICMPv6 Type 135 (NS)，但收不到任何 Type 136 (NA) 回应；或完全收不到 RA (Type 134)。'],
+        rootCause: '安全策略一刀切拦截了 ICMPv6（RFC 4890 明确要求必须放行 NS/NA/RS/RA/Packet Too Big）。',
+        wiresharkFilter: 'icmpv6.type == 135 || icmpv6.type == 136',
+        cliCommands: ['ip -6 neigh show', 'ip6tables -L -n -v | grep icmpv6', 'ndisc6 fe80::20 eth0'],
+        fix: ['按 RFC 4890 放行必要 ICMPv6 类型：1/2/3/4 (差错与 PMTUD) 以及 133–136 (NDP)。', '仅按需限速或限制外网入向 Echo Request (Type 128)。'],
+      },
+      challenge: {
+        prompt: '工程师在 IPv6 网络里参考 IPv4 经验“为了安全把 ICMPv6 全禁了”，随后所有 IPv6 业务全部断连。最直接原因是？',
+        hint: 'IPv6 中没有独立的 ARP 协议，地址解析靠什么承载？',
+        clueStepIndex: 0,
+        options: [
+          { id: 'a', label: 'NDP（NS/NA/RS/RA）全部依赖 ICMPv6，禁掉等于禁掉了 IPv6 的 ARP 和网关发现', correct: true, explanation: '正确！IPv6 必须放行 RFC 4890 定义的必要 ICMPv6 类型，切忌全禁。' },
+          { id: 'b', label: 'IPv6 不支持 TCP 协议', correct: false, explanation: 'TCP 在 IPv6 上完全正常运行。' },
+        ],
+      },
+      steps: [
+        {
+          id: 'ndp-drop',
+          label: 'NS (Type=135 ⚠ 被策略丢弃)',
+          kind: 'drop',
+          from: 'h1',
+          to: 'h2',
+          path: ['h1', 'sw', 'h2'],
+          dropAt: 0.5,
+          timeLabel: '0.000 ms',
+          summary: 'NS 邻居请求因安全策略误禁 ICMPv6 被丢弃，Hop Limit=255 检查未通过前即中断。',
+          why: 'NDP 协议消息直接封装在 ICMPv6 内。',
+          rfc: 'RFC 4890 §4.3',
+          linkOverrides: { 'sw-h2': 'down' },
+          stateChanges: { h1: '⚠ NDP FAILED' },
+          layers: [
+            {
+              id: 'icmpv6',
+              osi: 'L3',
+              name: 'ICMPv6 NS (Blocked)',
+              color: '#ef4444',
+              headerBits: 64,
+              fields: [
+                { id: 'type', name: 'Type', bitOffset: 0, bitLength: 8, value: '135', displayValue: '135 (NS - Dropped)', description: '被防火墙拦截。', isAnomaly: true, critical: true },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ],
+};

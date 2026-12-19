@@ -1,0 +1,137 @@
+import type { ProtocolSpec } from '../../types/protocol';
+
+export const lacpProtocol: ProtocolSpec = {
+  id: 'lacp',
+  name: 'LACP 链路聚合控制协议',
+  shortName: 'LACP',
+  layerGroup: 'L2 链路层',
+  osi: ['L2'],
+  accent: '#14b8a6',
+  rfcs: [{ no: '802.1AX', title: 'IEEE Link Aggregation (LACP)' }],
+  summary: '将多条物理以太网链路捆绑成一条高带宽、高可用的逻辑链路 (Eth-Trunk / Bond4)，通过 LACPDU (01:80:C2:00:00:02) 动态协商避免单纤中断与错接。',
+  keyConcepts: ['Active / Passive 协商', 'LACPDU (Slow Proto 0x8809)', 'System Priority / Key', '成员口独立/降级'],
+  curated: true,
+  nodes: [
+    { id: 'sw1', label: 'Core SW1', sub: 'Mode: Active', kind: 'switch', x: 180, y: 185 },
+    { id: 'sw2', label: 'Server / SW2', sub: 'Mode: Active/Passive', kind: 'switch', x: 720, y: 185 },
+  ],
+  links: [
+    { id: 'l1', a: 'sw1', b: 'sw2', label: 'Bond4 / Eth-Trunk1', status: 'up', bandwidth: '20G' },
+  ],
+  flows: [
+    {
+      id: 'lacp-normal',
+      title: '正常流程：LACPDU 协商 → Selected 聚合生效',
+      kind: 'normal',
+      badge: '802.1AX',
+      description: '双方互发 LACPDU 校验 System ID 与 Operational Key 一致后，成员端口进入 Collecting/Distributing 聚合转发状态。',
+      steps: [
+        {
+          id: 'lacp-1',
+          label: 'LACPDU (Actor Key=10, Active)',
+          kind: 'handshake',
+          from: 'sw1',
+          to: 'sw2',
+          path: ['sw1', 'sw2'],
+          timeLabel: '0.000 s',
+          summary: 'SW1 向组播 MAC 01:80:C2:00:00:02 发送 LACPDU 通告本端聚合组信息。',
+          why: '动态确认对端确实连接到同一台设备的同一聚合组，避免误接成环。',
+          rfc: 'IEEE 802.1AX §6.4',
+          layers: [
+            {
+              id: 'lacp',
+              osi: 'L2',
+              name: 'LACPDU (EtherType 0x8809)',
+              color: '#14b8a6',
+              headerBits: 64,
+              fields: [
+                { id: 'sub', name: 'Subtype', bitOffset: 0, bitLength: 8, value: '1', displayValue: '1 (LACP)', description: '慢速协议子类型。' },
+                { id: 'ver', name: 'Version', bitOffset: 8, bitLength: 8, value: '1', displayValue: '1', description: 'LACP 版本。' },
+                { id: 'key', name: 'Actor Oper Key', bitOffset: 32, bitLength: 16, value: '10', displayValue: '10 (Eth-Trunk1)', description: '聚合组标识 Key。', critical: true },
+              ],
+            },
+          ],
+        },
+        {
+          id: 'lacp-2',
+          label: 'LACPDU Reply (In-Sync, Aggregated)',
+          kind: 'ack',
+          from: 'sw2',
+          to: 'sw1',
+          path: ['sw2', 'sw1'],
+          timeLabel: '0.050 s',
+          summary: 'SW2 回应 LACPDU 置位 Synchronization/Collecting/Distributing，聚合链路就绪。',
+          why: '带宽叠加且单条光纤故障时毫秒级切换。',
+          rfc: 'IEEE 802.1AX §6.4',
+          stateChanges: { sw1: 'PORT: Selected (Up)', sw2: 'PORT: Selected (Up)' },
+          layers: [
+            {
+              id: 'lacp',
+              osi: 'L2',
+              name: 'LACPDU Synced',
+              color: '#22c55e',
+              headerBits: 64,
+              fields: [
+                { id: 'sub', name: 'Subtype', bitOffset: 0, bitLength: 8, value: '1', displayValue: '1 (LACP · Synced)', description: '双方进入同步转发。', critical: true },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      id: 'lacp-passive-fail',
+      title: '故障分支：两端均配 Passive 导致聚合永远 Down',
+      kind: 'fault',
+      severity: 'warning',
+      badge: 'Passive-Passive',
+      description: '双方都配置为 Passive 模式，互相等对方先发 LACPDU，结果没有任何协商报文发出，聚合口长期处于 Suspended/Down。',
+      troubleshooting: {
+        symptom: '物理光口指示灯 UP，但 Bond4/Port-Channel 状态始终为 Down 或 Standalone。',
+        captureClues: ['在物理成员口抓包完全看不到任何 EtherType 0x8809 的 LACPDU。'],
+        rootCause: 'LACP 规则要求至少一端为 Active；两端都是 Passive 时都不会主动发起协商。',
+        wiresharkFilter: 'lacp',
+        cliCommands: ['cat /proc/net/bonding/bond0', 'show etherchannel summary', 'show lacp neighbor'],
+        fix: ['将至少一端（推荐两端均）改为 `mode active`。', '确认成员口速率、双工与 VLAN 属性完全一致。'],
+      },
+      challenge: {
+        prompt: '两台交换机光模块 UP 但 LACP 聚合口死活起不来，抓包发现没有任何 0x8809 LACPDU 报文。首要检查项是？',
+        hint: '至少一端需要主动发送 LACPDU。',
+        clueStepIndex: 0,
+        options: [
+          { id: 'a', label: '两端可能都配成了 Passive 模式（或一端根本未开启 LACP）', correct: true, explanation: '正确！Active+Active 或 Active+Passive 才能协商成功，Passive+Passive 永远不会发包。' },
+          { id: 'b', label: 'TCP 端口 179 被阻塞', correct: false, explanation: 'LACP 是纯二层协议（0x8809），不使用 TCP/IP。' },
+        ],
+      },
+      steps: [
+        {
+          id: 'lacp-none',
+          label: '⚠ 无 LACPDU (双方静默等待)',
+          kind: 'timeout',
+          from: 'sw1',
+          to: 'sw2',
+          path: ['sw1', 'sw2'],
+          dropAt: 0.5,
+          timeLabel: '3.000 s',
+          summary: '双方均处于 Passive 模式互相等对方先发包，导致协商超时失败。',
+          why: '至少需要一端为 Active 主动发起 LACPDU 握手。',
+          rfc: 'IEEE 802.1AX §6.4.1',
+          linkOverrides: { l1: 'blocked' },
+          stateChanges: { sw1: '⚠ Passive (等待对端)', sw2: '⚠ Passive (等待对端)' },
+          layers: [
+            {
+              id: 'lacp',
+              osi: 'L2',
+              name: 'LACP 状态异常',
+              color: '#f59e0b',
+              headerBits: 32,
+              fields: [
+                { id: 'mode', name: 'Negotiation Mode', bitOffset: 0, bitLength: 8, value: '0', displayValue: 'Passive ↔ Passive (异常)', description: '无法触发协商。', isAnomaly: true, expectedValue: 'Active ↔ Active', critical: true },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ],
+};

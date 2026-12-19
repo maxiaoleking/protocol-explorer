@@ -1,0 +1,136 @@
+import type { ProtocolSpec } from '../../types/protocol';
+
+export const udpProtocol: ProtocolSpec = {
+  id: 'udp',
+  name: 'UDP 用户数据报协议',
+  shortName: 'UDP',
+  layerGroup: 'L4 传输层',
+  osi: ['L3', 'L4'],
+  accent: '#8b5cf6',
+  rfcs: [{ no: '768', title: 'User Datagram Protocol' }],
+  defaultPort: '无连接 · 8B 极简报头',
+  summary: '无连接、不保证可靠与有序、无拥塞控制的轻量传输层协议。固定仅 8 字节报头，适合 DNS、DHCP、QUIC、NTP 及实时音视频场景。',
+  keyConcepts: ['8B 固定报头', '无握手低延迟', '不保证送达与顺序', 'ICMP Port Unreachable'],
+  curated: true,
+  nodes: [
+    { id: 'cli', label: 'Sender', sub: '10.0.1.5:55500', kind: 'pc', x: 150, y: 185 },
+    { id: 'srv', label: 'UDP Service', sub: '10.0.2.5:9000', kind: 'server', x: 750, y: 185 },
+  ],
+  links: [
+    { id: 'c-s', a: 'cli', b: 'srv', label: 'UDP Datagram', status: 'up', bandwidth: '10G' },
+  ],
+  flows: [
+    {
+      id: 'udp-normal',
+      title: '正常流程：零握手直接发送 8B 头数据报',
+      kind: 'normal',
+      badge: 'RFC 768',
+      description: '发送方无需建立连接，直接将应用数据封装进 8 字节 UDP 报头发出。',
+      steps: [
+        {
+          id: 'udp-send',
+          label: 'UDP Datagram (len=64)',
+          kind: 'data',
+          from: 'cli',
+          to: 'srv',
+          path: ['cli', 'srv'],
+          timeLabel: '0.000 ms',
+          summary: '直接发送 UDP 数据报到目标端口 9000，无任何建链 RTT。',
+          why: '极低的协议开销与延迟是 UDP 的核心优势。',
+          rfc: 'RFC 768',
+          layers: [
+            {
+              id: 'udp',
+              osi: 'L4',
+              name: 'UDP 报头 (8 Bytes)',
+              color: '#8b5cf6',
+              headerBits: 64,
+              fields: [
+                { id: 'sport', name: 'Source Port', bitOffset: 0, bitLength: 16, value: '55500', displayValue: '55500', description: '源端口。' },
+                { id: 'dport', name: 'Destination Port', bitOffset: 16, bitLength: 16, value: '9000', displayValue: '9000', description: '目标端口。', critical: true },
+                { id: 'len', name: 'Length', bitOffset: 32, bitLength: 16, value: '64', displayValue: '64 Bytes', description: 'UDP 头 8B + 载荷 56B。' },
+                { id: 'csum', name: 'Checksum', bitOffset: 48, bitLength: 16, value: '0x2E41', displayValue: '0x2E41', description: 'UDP 校验和。' },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      id: 'udp-port-unreach',
+      title: '故障分支：目标端口未监听 → ICMP Port Unreachable',
+      kind: 'fault',
+      severity: 'warning',
+      badge: 'Type 3 Code 3',
+      description: 'UDP 没有 RST 报文；当目标端口没有进程监听时，接收主机内核协议栈会回送 ICMP Type 3 Code 3 通知发送方。',
+      troubleshooting: {
+        symptom: 'UDP 业务收不到回应，或者应用日志报错 Connection refused (UDP connected socket)。',
+        captureClues: ['UDP 请求发出后紧跟对端回送 ICMP Destination Unreachable (Port unreachable, Type 3 Code 3)。'],
+        rootCause: '目标服务未启动、绑定错端口或仅监听了 localhost。',
+        wiresharkFilter: 'icmp.type == 3 && icmp.code == 3',
+        cliCommands: ['ss -lunp | grep 9000', 'nc -zuv 10.0.2.5 9000'],
+        fix: ['启动目标 UDP 服务并确认监听端口与地址正确。'],
+      },
+      challenge: {
+        prompt: '客户端发送 UDP 包后没有收到 TCP RST，而是收到了 ICMP Type 3 Code 3。这说明什么？',
+        hint: 'UDP 没有 RST 控制位，如何通知“端口没人监听”？',
+        clueStepIndex: 1,
+        options: [
+          { id: 'a', label: '目标主机可达，但该 UDP 端口没有进程在监听', correct: true, explanation: '正确！ICMP Type 3 Code 3 (Port Unreachable) 就是 UDP 版的 Connection Refused。' },
+          { id: 'b', label: '数据包太大需要分片', correct: false, explanation: '需要分片是 ICMP Type 3 Code 4，而不是 Code 3。' },
+        ],
+      },
+      steps: [
+        {
+          id: 'u-send-bad',
+          label: 'UDP → Port 9999 (未监听)',
+          kind: 'data',
+          from: 'cli',
+          to: 'srv',
+          path: ['cli', 'srv'],
+          timeLabel: '0.000 ms',
+          summary: '向未监听的 UDP 9999 端口发送数据报。',
+          why: 'UDP 发送端事先无法得知端口是否开放。',
+          rfc: 'RFC 768',
+          layers: [
+            {
+              id: 'udp',
+              osi: 'L4',
+              name: 'UDP 报头',
+              color: '#8b5cf6',
+              headerBits: 64,
+              fields: [
+                { id: 'dport', name: 'Destination Port', bitOffset: 16, bitLength: 16, value: '9999', displayValue: '9999 (Closed)', description: '无进程监听。', isAnomaly: true, critical: true },
+              ],
+            },
+          ],
+        },
+        {
+          id: 'u-icmp33',
+          label: 'ICMP Port Unreachable (3/3)',
+          kind: 'error',
+          from: 'srv',
+          to: 'cli',
+          path: ['srv', 'cli'],
+          timeLabel: '0.600 ms',
+          summary: '目标主机回送 ICMP Type 3 Code 3 告知端口不可达。',
+          why: 'UDP 没有内置 RST 标志，依赖 ICMP 报告端口关闭。',
+          rfc: 'RFC 792 §Destination Unreachable',
+          layers: [
+            {
+              id: 'icmp',
+              osi: 'L3',
+              name: 'ICMPv4 (Port Unreachable)',
+              color: '#ef4444',
+              headerBits: 64,
+              fields: [
+                { id: 'type', name: 'Type', bitOffset: 0, bitLength: 8, value: '3', displayValue: '3 (Dest Unreachable)', description: '目的不可达。', isAnomaly: true },
+                { id: 'code', name: 'Code', bitOffset: 8, bitLength: 8, value: '3', displayValue: '3 (Port Unreachable)', description: '端口未监听。', isAnomaly: true, critical: true },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ],
+};

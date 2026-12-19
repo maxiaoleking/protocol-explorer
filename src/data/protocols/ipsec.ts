@@ -1,0 +1,141 @@
+import type { ProtocolSpec } from '../../types/protocol';
+
+export const ipsecProtocol: ProtocolSpec = {
+  id: 'ipsec',
+  name: 'IPsec VPN (IKEv2 + ESP)',
+  shortName: 'IPsec',
+  layerGroup: 'L7 应用与安全',
+  osi: ['L3', 'L4', 'L7'],
+  accent: '#6366f1',
+  rfcs: [
+    { no: '7296', title: 'Internet Key Exchange Protocol Version 2 (IKEv2)' },
+    { no: '4303', title: 'IP Encapsulating Security Payload (ESP)' },
+  ],
+  defaultPort: 'UDP 500 / 4500 · IP Proto 50 (ESP)',
+  summary: '企业跨站点加密隧道标准。先由 IKEv2 (UDP 500/4500) 协商安全联盟 (SA) 与密钥，再用 ESP (协议号 50) 对业务 IP 报文进行加密和完整性保护。',
+  keyConcepts: ['IKE_SA_INIT / IKE_AUTH', 'ESP 隧道模式封装', 'NAT-T (UDP 4500)', 'Proposal 不匹配'],
+  curated: true,
+  nodes: [
+    { id: 'gw1', label: 'HQ VPN GW', sub: '203.0.113.1', kind: 'firewall', x: 160, y: 185 },
+    { id: 'inet', label: 'Internet', sub: 'Untrusted WAN', kind: 'cloud', x: 450, y: 185 },
+    { id: 'gw2', label: 'Branch GW', sub: '198.51.100.2', kind: 'firewall', x: 740, y: 185 },
+  ],
+  links: [
+    { id: 'g1-i', a: 'gw1', b: 'inet', label: 'IKE/ESP', status: 'encrypted' },
+    { id: 'i-g2', a: 'inet', b: 'gw2', label: 'IKE/ESP', status: 'encrypted' },
+  ],
+  flows: [
+    {
+      id: 'ipsec-normal',
+      title: '正常流程：IKEv2 两阶段建链 → ESP 加密传输',
+      kind: 'normal',
+      badge: 'RFC 7296 / 4303',
+      description: 'IKE_SA_INIT 协商加密算法与 DH 密钥，IKE_AUTH 认证身份并建立 Child SA，随后业务流量走 ESP 加密隧道。',
+      steps: [
+        {
+          id: 'ike-init',
+          label: 'IKE_SA_INIT (UDP 500)',
+          kind: 'handshake',
+          from: 'gw1',
+          to: 'gw2',
+          path: ['gw1', 'inet', 'gw2'],
+          timeLabel: '0.000 ms',
+          summary: '总部网关发送 IKE_SA_INIT，携带 Proposal (AES-256/SHA-256/DH14) 与 Nonce。',
+          why: '建立用于保护后续控制面认证报文的加密通道 (IKE SA)。',
+          rfc: 'RFC 7296 §1.2',
+          layers: [
+            {
+              id: 'ike',
+              osi: 'L7',
+              name: 'IKEv2 Header',
+              color: '#6366f1',
+              headerBits: 64,
+              fields: [
+                { id: 'exch', name: 'Exchange Type', bitOffset: 0, bitLength: 8, value: '34', displayValue: '34 (IKE_SA_INIT)', description: '第一阶段初始化协商。', critical: true },
+                { id: 'flags', name: 'Flags', bitOffset: 8, bitLength: 8, value: '0x08', displayValue: 'Initiator (0x08)', description: '发起方标识。' },
+              ],
+            },
+          ],
+        },
+        {
+          id: 'esp-data',
+          label: 'ESP Encrypted Payload (SPI=0x9F12)',
+          kind: 'encrypted',
+          from: 'gw1',
+          to: 'gw2',
+          path: ['gw1', 'inet', 'gw2'],
+          timeLabel: '28.500 ms',
+          summary: '双方完成 IKE_AUTH 后，业务数据包被完整封装在 ESP 加密载荷中穿越公网。',
+          why: '提供机密性、完整性验证与防重放保护。',
+          rfc: 'RFC 4303 §2',
+          stateChanges: { gw1: 'Tunnel UP', gw2: 'Tunnel UP' },
+          layers: [
+            {
+              id: 'esp',
+              osi: 'L3',
+              name: 'ESP 封装头 (IP Proto 50)',
+              color: '#10b981',
+              headerBits: 64,
+              fields: [
+                { id: 'spi', name: 'SPI', bitOffset: 0, bitLength: 32, value: '0x9F1234AB', displayValue: '0x9F1234AB', description: '安全参数索引，标识对应的 SA。', critical: true },
+                { id: 'seq', name: 'Sequence Number', bitOffset: 32, bitLength: 32, value: '1', displayValue: '1 (Anti-Replay)', description: '防重放序列号。' },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      id: 'ipsec-prop-mismatch',
+      title: '故障分支：NO_PROPOSAL_CHOSEN (加密套件不一致)',
+      kind: 'fault',
+      severity: 'critical',
+      badge: 'Notify 14',
+      description: '总部配置 AES-256 + DH14，分支误配 AES-128 + DH2，IKE_SA_INIT 阶段直接被拒并返回 Notify Type=14 (NO_PROPOSAL_CHOSEN)。',
+      troubleshooting: {
+        symptom: 'IPsec 隧道始终处于 Down 状态，IKE SA 无法建立。',
+        captureClues: ['对端回复 IKE_SA_INIT 响应中携带 Notify Message Type = 14 (NO_PROPOSAL_CHOSEN)。'],
+        rootCause: '两端 IKE Proposal（加密算法、完整性哈希、PRF 或 DH 组）无共同交集。',
+        wiresharkFilter: 'isakmp.notify.msgtype == 14',
+        cliCommands: ['show crypto ikev2 sa', 'ipsec statusall', 'swanctl --list-sas'],
+        fix: ['逐项对齐两端的 Encryption、Integrity、DH Group 与 Lifetime 配置。', '若经过 NAT 设备，确保同时放行 UDP 4500。'],
+      },
+      challenge: {
+        prompt: 'IPsec 隧道建链失败，IKEv2 抓包看到 Notify Type = 14 (NO_PROPOSAL_CHOSEN)。应该先检查什么？',
+        hint: 'Proposal 指的是加密、哈希和 DH 组集合。',
+        clueStepIndex: 0,
+        options: [
+          { id: 'a', label: '两端加密算法、哈希算法或 DH 组配置不匹配', correct: true, explanation: '正确！NO_PROPOSAL_CHOSEN 说明对端在你的提议列表里找不到任何一致的算法组合。' },
+          { id: 'b', label: '内网 DNS 域名拼写错误', correct: false, explanation: '仍在 IKE 密钥协商阶段，与内网 DNS 无关。' },
+        ],
+      },
+      steps: [
+        {
+          id: 'ike-reject',
+          label: '⚠ Notify: NO_PROPOSAL_CHOSEN (14)',
+          kind: 'error',
+          from: 'gw2',
+          to: 'gw1',
+          path: ['gw2', 'inet', 'gw1'],
+          timeLabel: '12.000 ms',
+          summary: '分支网关无法匹配总部提议的算法套件，直接拒绝 IKE_SA_INIT。',
+          why: '双方必须协商出完全一致的安全参数才能派生会话密钥。',
+          rfc: 'RFC 7296 §3.10.1',
+          stateChanges: { gw1: '⚠ IKE SA 协商失败' },
+          layers: [
+            {
+              id: 'ike',
+              osi: 'L7',
+              name: 'IKEv2 Notify (Error)',
+              color: '#ef4444',
+              headerBits: 64,
+              fields: [
+                { id: 'notify', name: 'Notify Type', bitOffset: 16, bitLength: 16, value: '14', displayValue: '14 (NO_PROPOSAL_CHOSEN)', description: '提议算法无交集。', isAnomaly: true, expectedValue: 'SA Accepted', critical: true },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ],
+};
